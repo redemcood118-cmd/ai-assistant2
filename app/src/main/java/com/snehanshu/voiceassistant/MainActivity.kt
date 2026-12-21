@@ -1,6 +1,5 @@
 package com.snehanshu.voiceassistant
 
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
@@ -30,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
 
-private val Navy = Color(0xFF07152F)
 private val Blue = Color(0xFF1769FF)
 private val Cyan = Color(0xFF36D9FF)
 private val Ink = Color(0xFF14213D)
@@ -38,7 +36,7 @@ private val Ink = Color(0xFF14213D)
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var availableHindiVoices: List<Voice> = emptyList()
+    private var availableOfflineHindiVoices: List<Voice> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,13 +47,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 AssistantApp(
                     initialName = prefs.getString("user_name", "") ?: "",
                     onSaveName = { prefs.edit().putString("user_name", it).apply() },
-                    onSpeak = { text, gender ->
-                        if (ttsReady) speakWithPhoneVoice(text, gender)
-                    },
+                    onSpeak = { text -> if (ttsReady) speakWithDefaultPhoneVoice(text) },
                     phoneVoiceStatus = {
-                        if (!ttsReady) "Phone TTS is initializing"
-                        else if (availableHindiVoices.isEmpty()) "Hindi voice not found; Android default voice will be used"
-                        else "Hindi voice available • offline voices preferred"
+                        when {
+                            !ttsReady -> "Phone TTS is initializing"
+                            availableOfflineHindiVoices.isEmpty() -> "Offline Hindi voice not found; Android default Hindi voice will be used if installed"
+                            else -> "Offline Hindi voice available • same default voice for Boy and Girl persona"
+                        }
                     }
                 )
             }
@@ -65,22 +63,27 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
         if (ttsReady) {
-            val all = tts?.voices.orEmpty()
-            availableHindiVoices = all.filter {
-                it.locale.language == "hi" && !it.isNetworkConnectionRequired
-            }.sortedBy { it.name }
+            availableOfflineHindiVoices = tts?.voices.orEmpty()
+                .filter { it.locale.language == "hi" && !it.isNetworkConnectionRequired }
+                .sortedBy { it.name }
+            val defaultMale = availableOfflineHindiVoices.firstOrNull { voice ->
+                val name = voice.name.lowercase(Locale.ROOT)
+                name.contains("male") || name.contains("man") || name.contains("boy") || name.contains("pratham")
+            } ?: availableOfflineHindiVoices.firstOrNull()
+            if (defaultMale != null) tts?.voice = defaultMale
+            else tts?.language = Locale("hi", "IN")
         }
     }
 
-    private fun speakWithPhoneVoice(text: String, gender: String) {
+    // The requested default is the phone's male Hindi voice for BOTH persona choices.
+    // Boy/Girl changes the app persona label only; it does not promise a female TTS voice.
+    private fun speakWithDefaultPhoneVoice(text: String) {
         val engine = tts ?: return
-        val selected = availableHindiVoices.firstOrNull { voice ->
-            val n = voice.name.lowercase(Locale.ROOT)
-            if (gender == "Girl") n.contains("female") || n.contains("woman") || n.contains("girl")
-            else n.contains("male") || n.contains("man") || n.contains("boy")
-        } ?: availableHindiVoices.firstOrNull()
-        if (selected != null) engine.voice = selected
-        else engine.language = Locale("hi", "IN")
+        val selected = availableOfflineHindiVoices.firstOrNull { voice ->
+            val name = voice.name.lowercase(Locale.ROOT)
+            name.contains("male") || name.contains("man") || name.contains("boy") || name.contains("pratham")
+        } ?: availableOfflineHindiVoices.firstOrNull()
+        if (selected != null) engine.voice = selected else engine.language = Locale("hi", "IN")
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
     }
 
@@ -95,23 +98,22 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 private fun AssistantApp(
     initialName: String,
     onSaveName: (String) -> Unit,
-    onSpeak: (String, String) -> Unit,
+    onSpeak: (String) -> Unit,
     phoneVoiceStatus: () -> String
 ) {
     var userName by remember { mutableStateOf(initialName) }
     var savedName by remember { mutableStateOf(initialName) }
     var gender by remember { mutableStateOf("Boy") }
     var screen by remember { mutableStateOf(if (initialName.isBlank()) "onboarding" else "home") }
-    var engine by remember { mutableStateOf("Phone TTS") }
+    var sampleText by remember { mutableStateOf("Namaste! Main aapka AI assistant hoon.") }
+    var status by remember { mutableStateOf("Phone TTS is the default engine.") }
     var advancedModel by remember { mutableStateOf<Uri?>(null) }
     var advancedConfig by remember { mutableStateOf<Uri?>(null) }
-    var sampleText by remember { mutableStateOf("Namaste! Main aapka AI assistant hoon.") }
-    var status by remember { mutableStateOf("Ready") }
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { advancedModel = uri; status = "ONNX model selected. Matching JSON config bhi select karein." }
+        if (uri != null) { advancedModel = uri; status = "ONNX file selected. Select its matching JSON config too." }
     }
     val configPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { advancedConfig = uri; status = "Model files selected. Advanced runtime activation is not yet available in this build." }
+        if (uri != null) { advancedConfig = uri; status = "Files selected. Advanced playback is not enabled yet; Phone TTS remains active." }
     }
 
     when (screen) {
@@ -141,33 +143,20 @@ private fun AssistantApp(
                     item {
                         Card(shape = RoundedCornerShape(18.dp)) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    RadioButton(selected = engine == "Phone TTS", onClick = { engine = "Phone TTS" })
-                                    Column(Modifier.weight(1f)) {
-                                        Text("Phone TTS", fontWeight = FontWeight.Bold)
-                                        Text("Use the phone's installed offline Hindi voices", fontSize = 12.sp, color = Color.Gray)
-                                    }
-                                    AssistChip(onClick = { engine = "Phone TTS" }, label = { Text("Default") })
-                                }
-                                Divider()
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    RadioButton(selected = engine == "Advanced TTS", onClick = { engine = "Advanced TTS" })
-                                    Column(Modifier.weight(1f)) {
-                                        Text("Advanced TTS", fontWeight = FontWeight.Bold)
-                                        Text("Import your own ONNX + JSON model files", fontSize = 12.sp, color = Color.Gray)
-                                    }
-                                }
-                                OutlinedButton(onClick = { modelPicker.launch(arrayOf("application/octet-stream", "application/onnx", "*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Choose ONNX model file") }
-                                OutlinedButton(onClick = { configPicker.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Choose model JSON file") }
-                                Text("Model: ${if (advancedModel == null) "Not selected" else "Selected"}  •  Config: ${if (advancedConfig == null) "Not selected" else "Selected"}", fontSize = 12.sp, color = Color.Gray)
-                                Text("Advanced model playback is not enabled in this starter build; Phone TTS remains the working fallback.", fontSize = 12.sp, color = Color(0xFF9A5B00))
+                                Text("Phone TTS", fontWeight = FontWeight.Bold)
+                                Text("Default • uses the phone's installed offline Hindi male voice for both Boy and Girl selections.", fontSize = 12.sp, color = Color.Gray)
+                                Text("Advanced TTS (optional)", fontWeight = FontWeight.Bold)
+                                Text("Choose an ONNX voice model and its matching JSON file. Phone TTS stays active unless a compatible Advanced runtime is installed.", fontSize = 12.sp, color = Color.Gray)
+                                OutlinedButton(onClick = { modelPicker.launch(arrayOf("application/octet-stream", "application/onnx", "*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Choose Advanced ONNX model") }
+                                OutlinedButton(onClick = { configPicker.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Choose matching JSON file") }
+                                Text("Model: ${if (advancedModel == null) "Not selected" else "Selected"} • Config: ${if (advancedConfig == null) "Not selected" else "Selected"}", fontSize = 12.sp, color = Color.Gray)
                             }
                         }
                     }
                     item { Text("Phone voice availability", fontWeight = FontWeight.Bold) }
                     item { Text(phoneVoiceStatus(), color = Color.Gray, fontSize = 13.sp) }
                     item { OutlinedTextField(value = sampleText, onValueChange = { sampleText = it }, label = { Text("Test speech") }, modifier = Modifier.fillMaxWidth(), minLines = 2) }
-                    item { Button(onClick = { onSpeak(sampleText, gender); status = "Phone TTS test requested" }, modifier = Modifier.fillMaxWidth()) { Text("Test selected phone voice") } }
+                    item { Button(onClick = { onSpeak(sampleText); status = "Phone TTS test requested" }, modifier = Modifier.fillMaxWidth()) { Text("Test default phone voice") } }
                     item { Text(status, color = Color.Gray, fontSize = 12.sp) }
                     item { Text("User: $savedName", color = Color.Gray) }
                 }
@@ -183,17 +172,17 @@ private fun AssistantApp(
                 Column(Modifier.fillMaxSize().padding(pad).background(Brush.verticalGradient(listOf(Color(0xFF071A44), Color(0xFF0A397A), Color(0xFFF4F7FF)))).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Spacer(Modifier.height(24.dp))
                     Text("Hello, $savedName", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                    Text("Your voice assistant", color = Color(0xFFB9D9FF))
+                    Text("Your voice assistant • Boy voice selected by default", color = Color(0xFFB9D9FF))
                     Spacer(Modifier.weight(1f))
                     Box(Modifier.size(218.dp).background(Brush.radialGradient(listOf(Cyan, Blue, Color(0xFF4127B8))), CircleShape).border(2.dp, Color(0xFF8EEBFF), CircleShape), contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.Mic, contentDescription = "Voice assistant", tint = Color.White, modifier = Modifier.size(74.dp))
                     }
                     Spacer(Modifier.height(26.dp))
-                    Text("Ready to listen", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Ready", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(18.dp))
-                    Button(onClick = { onSpeak("Namaste $savedName! Main aapki madad ke liye taiyar hoon.", gender) }, modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("Test voice") }
+                    Button(onClick = { onSpeak("Namaste $savedName! Main aapki madad ke liye taiyar hoon.") }, modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("Test voice") }
                     Spacer(Modifier.weight(1f))
-                    Text("TTS: $engine", color = Color(0xFF24406D), fontSize = 12.sp)
+                    Text("TTS: Phone TTS (default)", color = Color(0xFF24406D), fontSize = 12.sp)
                 }
             }
         }
