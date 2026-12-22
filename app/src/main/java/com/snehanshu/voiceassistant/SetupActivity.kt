@@ -13,11 +13,13 @@ import android.view.accessibility.AccessibilityEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,9 +31,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import kotlin.concurrent.thread
 
@@ -48,6 +47,7 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var step by mutableStateOf(0)
     private var models by mutableStateOf<List<String>>(emptyList())
     private var message by mutableStateOf("")
+    private var failed by mutableStateOf(false)
     private var busy by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,7 +75,6 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (status != TextToSpeech.SUCCESS) return
         val engine = tts ?: return
         engine.language = Locale("hi", "IN")
-        // Highest quality offline Hindi male voice, guessed from the voice name.
         engine.voices.orEmpty()
             .filter { it.locale.language == "hi" && !it.isNetworkConnectionRequired }
             .sortedByDescending { it.quality }
@@ -101,35 +100,22 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == me }
     }
 
-    private fun checkKey(key: String) {
+    private fun checkKey(raw: String) {
         busy = true
+        failed = false
         message = "API key check ho rahi hai..."
         say("आपकी एपीआई की चेक कर रहा हूँ, रुको.")
         thread {
-            val result = runCatching {
-                val c = URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200").openConnection() as HttpURLConnection
-                c.connectTimeout = 15000
-                c.readTimeout = 15000
-                c.setRequestProperty("x-goog-api-key", key)
-                check(c.responseCode == 200) { "Key nahi chali (error ${c.responseCode})" }
-                val array = JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("models")
-                (0 until array.length()).map { array.getJSONObject(it) }
-                    .filter { "generateContent" in it.optJSONArray("supportedGenerationMethods")?.toString().orEmpty() }
-                    .map { it.getString("name").removePrefix("models/") }
-                    .filter { it.startsWith("gemini") && "image" !in it && "tts" !in it }
-                    .sortedDescending()
-                    .also { check(it.isNotEmpty()) { "Koi Gemini model nahi mila" } }
-            }
+            val result = runCatching { Gemini.models(raw) }
             runOnUiThread {
                 busy = false
                 result.onSuccess { list ->
                     models = list
-                    val best = list.firstOrNull { it == "gemini-flash-latest" }
-                        ?: list.firstOrNull { "flash" in it && "lite" !in it } ?: list.first()
-                    prefs.edit().putString("gemini_key", key).putString("gemini_model", best).apply()
+                    prefs.edit().putString("gemini_key", Gemini.clean(raw)).putString("gemini_model", Gemini.best(list)).apply()
                     message = "API key successfully set ho gayi"
                     say("आपकी एपीआई की सफलतापूर्वक सेट हो गई है.")
                 }.onFailure {
+                    failed = true
                     message = it.message ?: "Internet check karein"
                     say("एपीआई की चेक नहीं हो पाई. दोबारा कोशिश करो.")
                 }
@@ -140,11 +126,12 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     @Composable
     private fun Setup() {
         var name by remember { mutableStateOf("") }
+        var gender by remember { mutableStateOf(prefs.getString("gender", "Boy").orEmpty()) }
         var key by remember { mutableStateOf("") }
         var model by remember(models) { mutableStateOf(prefs.getString("gemini_model", "").orEmpty()) }
         LaunchedEffect(ttsReady, step) {
             when (step) {
-                0 -> say("नमस्ते! आपका नाम क्या है? यहाँ पर लिखो.")
+                0 -> say("नमस्ते! पहले आवाज़ चुनो, लड़का या लड़की. फिर अपना नाम लिखो.")
                 1 -> say("मुझे शुरू करने के लिए पहले गूगल जेमिनी की एपीआई की लेकर आओ. नीचे गेट की पर क्लिक करो.")
                 2 -> say("चलो, अब मुझे परमिशन दो.")
             }
@@ -153,12 +140,21 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             .safeDrawingPadding().verticalScroll(rememberScrollState()).padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Orb()
-            Text(listOf("Aapka naam kya hai?", "Gemini API key", "Permissions dijiye")[step], color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+            Text(listOf("What should I call you?", "Gemini API key", "Permissions dijiye")[step], color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
             when (step) {
                 0 -> {
-                    OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text("Choose your voice", color = Color(0xFFBFE9FF))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        listOf("Boy" to "Boy Voice ♂", "Girl" to "Girl Voice ♀").forEach { (g, label) ->
+                            val on = gender == g
+                            OutlinedButton({ gender = g; prefs.edit().putString("gender", g).apply() }, Modifier.weight(1f).height(72.dp), shape = RoundedCornerShape(20.dp),
+                                border = BorderStroke(if (on) 3.dp else 1.dp, if (on) Color(0xFF38D5FF) else Color(0x55FFFFFF)),
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = if (on) Color(0x3338D5FF) else Color.Transparent, contentColor = Color.White)) { Text(label, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                    OutlinedTextField(name, { name = it }, label = { Text("Enter your name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Big("Continue", name.isNotBlank()) {
-                        prefs.edit().putString("user_name", name.trim()).apply()
+                        prefs.edit().putString("user_name", name.trim()).putString("gender", gender).apply()
                         say("अच्छा, आपका नाम ${name.trim()} है! तो चलो सेटअप शुरू करते हैं.")
                         step = 1
                     }
@@ -166,8 +162,8 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 1 -> {
                     OutlinedButton({ startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))) }, Modifier.fillMaxWidth()) { Text("Get API key") }
                     OutlinedTextField(key, { key = it; models = emptyList() }, label = { Text("API key yahan paste karein") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    Big(if (busy) "Checking..." else "Submit", key.isNotBlank() && !busy) { checkKey(key.trim()) }
-                    Text(message, color = Color(0xFFBFE9FF))
+                    Big(if (busy) "Checking..." else "Submit", key.isNotBlank() && !busy) { checkKey(key) }
+                    Text(message, color = if (failed) Color(0xFFFF8A8A) else Color(0xFFBFE9FF))
                     if (models.isNotEmpty()) {
                         Text("Model chunein", color = Color.White, fontWeight = FontWeight.Bold)
                         Big("Aage badhein", true) { step = 2 }
