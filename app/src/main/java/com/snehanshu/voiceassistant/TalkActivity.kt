@@ -60,6 +60,7 @@ private val Accent = Color(0xFF2F7BFF)
 
 class TalkActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private lateinit var prefs: SharedPreferences
+    private lateinit var speaker: Speaker
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var recognizer: SpeechRecognizer? = null
@@ -84,6 +85,7 @@ class TalkActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             finish()
             return
         }
+        speaker = Speaker(this, prefs) { t -> if (ttsReady) tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "talk") else phase = 0 }
         runCatching {
             JSONArray(prefs.getString("chat", "[]")).let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { chat.add(it.getBoolean("u") to it.getString("t")) } }
             JSONArray(prefs.getString("memories", "[]")).let { a -> for (i in 0 until a.length()) memories.add(a.getString(i)) }
@@ -114,7 +116,7 @@ class TalkActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun say(text: String) {
         shown = text
         phase = 3
-        if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "talk") else phase = 0
+        speaker.speak(text, gender)
     }
 
     private fun reply(text: String) {
@@ -126,6 +128,7 @@ class TalkActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun listen() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { askMic.launch(Manifest.permission.RECORD_AUDIO); return }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { reply("इस फोन में वॉइस रिकग्निशन नहीं मिला."); return }
+        speaker.stop()
         tts?.stop()
         val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
         r.setRecognitionListener(object : RecognitionListener {
@@ -143,7 +146,7 @@ class TalkActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             override fun onEvent(t: Int, b: Bundle?) {}
         })
         phase = 1
-        shown = "Sun rahi hoon...".let { if (gender == "Girl") it else "Sun raha hoon..." }
+        shown = if (gender == "Girl") "Sun rahi hoon..." else "Sun raha hoon..."
         r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN"))
@@ -242,7 +245,8 @@ class TalkActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFEAF1FF), Color(0xFFD6E3FA)))).safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ startActivity(Intent(this@TalkActivity, MainActivity::class.java)) }) { Icon(Icons.Default.Menu, "Settings", tint = Ink) }
-                Text(prefs.getString("bot_name", "Maya").orEmpty(), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Ink)
+                Text(prefs.getString("bot_name", "Maya").orEmpty(), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Ink, modifier = Modifier.weight(1f))
+                TextButton({ startActivity(Intent(this@TalkActivity, VoiceEngineActivity::class.java)) }) { Text("Voice Studio") }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) { 0 -> HomeTab(); 1 -> MemoryTab(); else -> ChatTab() }
@@ -369,6 +373,7 @@ class TalkActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        if (::speaker.isInitialized) speaker.stop()
         recognizer?.destroy()
         tts?.stop()
         tts?.shutdown()
