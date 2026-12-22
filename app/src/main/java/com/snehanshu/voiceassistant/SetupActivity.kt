@@ -89,7 +89,7 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun openHome() {
-        startActivity(Intent(this, MainActivity::class.java))
+        startActivity(Intent(this, TalkActivity::class.java))
         finish()
     }
 
@@ -104,7 +104,7 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun checkKey(key: String) {
         busy = true
         message = "API key check ho rahi hai..."
-        say("आपकी ए पी आई की चेक कर रहा हूँ, रुको.")
+        say("आपकी एपीआई की चेक कर रहा हूँ, रुको.")
         thread {
             val result = runCatching {
                 val c = URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200").openConnection() as HttpURLConnection
@@ -128,10 +128,10 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         ?: list.firstOrNull { "flash" in it && "lite" !in it } ?: list.first()
                     prefs.edit().putString("gemini_key", key).putString("gemini_model", best).apply()
                     message = "API key successfully set ho gayi"
-                    say("आपकी ए पी आई की सफलतापूर्वक सेट हो गई है.")
+                    say("आपकी एपीआई की सफलतापूर्वक सेट हो गई है.")
                 }.onFailure {
                     message = it.message ?: "Internet check karein"
-                    say("ए पी आई की चेक नहीं हो पाई. दोबारा कोशिश करो.")
+                    say("एपीआई की चेक नहीं हो पाई. दोबारा कोशिश करो.")
                 }
             }
         }
@@ -145,7 +145,7 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         LaunchedEffect(ttsReady, step) {
             when (step) {
                 0 -> say("नमस्ते! आपका नाम क्या है? यहाँ पर लिखो.")
-                1 -> say("मुझे शुरू करने के लिए पहले गूगल जेमिनी की ए पी आई की लेकर आओ. नीचे गेट की पर क्लिक करो.")
+                1 -> say("मुझे शुरू करने के लिए पहले गूगल जेमिनी की एपीआई की लेकर आओ. नीचे गेट की पर क्लिक करो.")
                 2 -> say("चलो, अब मुझे परमिशन दो.")
             }
         }
@@ -226,8 +226,6 @@ class SetupActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
-        // Let the last sentence finish before shutting down when moving to the home screen.
-        if (!isFinishing) tts?.stop()
         tts?.shutdown()
         super.onDestroy()
     }
